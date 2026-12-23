@@ -1,0 +1,397 @@
+diff --git a/g6k/algorithms/workout.py b/g6k/algorithms/workout.py
+index 80afa7f..92551e4 100644
+--- a/g6k/algorithms/workout.py
++++ b/g6k/algorithms/workout.py
+@@ -28,7 +28,7 @@ import sys
+ from .pump import pump
+ from fpylll.util import gaussian_heuristic
+ import time
+-from six.moves import range
++from builtins import range
+ 
+ 
+ def workout(g6k, tracer, kappa, blocksize, dim4free_min=0,              # Main parameters
+diff --git a/kernel/bdgl_sieve.cpp b/kernel/bdgl_sieve.cpp
+index c04ccae..81c05f0 100644
+--- a/kernel/bdgl_sieve.cpp
++++ b/kernel/bdgl_sieve.cpp
+@@ -20,7 +20,9 @@
+ 
+ #include "siever.h"
+ #include "fht_lsh.h"
++#ifdef HAVE_AVX2
+ #include <immintrin.h>
++#endif
+ #include <stdio.h>
+ #include <assert.h>
+ #include <cstring>
+diff --git a/kernel/bgj1_sieve.cpp b/kernel/bgj1_sieve.cpp
+index 3d4567c..16dd12d 100644
+--- a/kernel/bgj1_sieve.cpp
++++ b/kernel/bgj1_sieve.cpp
+@@ -446,7 +446,7 @@ bool Siever::bgj1_execute_delayed_replace(std::vector<Entry>& transaction_db, bo
+         while (UNLIKELY((rpos = GBL_replace_pos.load()) < resortthres))
+         {
+             if (!force) return (ts==0); // Note: ts might have become 0 due to pruning. In this case, we return true
+-            lockguard.lock(); lockguard.unlock();
++            if (params.threads > 1) { lockguard.lock(); lockguard.unlock(); }
+         }
+         // decrease GBL_replace_pos with #ts if it matches the expected value rpos, otherwise retry
+         if (LIKELY(GBL_replace_pos.compare_exchange_weak(rpos, rpos-ts)))
+@@ -456,7 +456,7 @@ bool Siever::bgj1_execute_delayed_replace(std::vector<Entry>& transaction_db, bo
+     // if we need to resort after inserting then already grab the lock so other threads can block
+     if (UNLIKELY( rpos-ts < resortthres ))
+     {
+-        lockguard.lock();
++        if (params.threads > 1) lockguard.lock();
+         // set GBL_remaining_trial to MAXINT, but if it was negative then keep it negative
+         if (UNLIKELY(GBL_remaining_trial.exchange( std::numeric_limits<decltype(GBL_remaining_trial.load())>::max()) < 0))
+             GBL_remaining_trial = -1;
+diff --git a/kernel/control.cpp b/kernel/control.cpp
+index e08eaa5..e9fb3be 100644
+--- a/kernel/control.cpp
++++ b/kernel/control.cpp
+@@ -448,6 +448,18 @@ void Siever::lift_and_replace_best_lift(ZT * const x_full, unsigned int const i)
+     }
+     if (len_precise >= lift_bounds[i]) return; // for loop over i
+ 
++    if (params.threads == 1)
++    {
++        if (len_precise < lift_bounds[i])
++        {
++            best_lifts_so_far[i].len = len_precise;
++            best_lifts_so_far[i].x.resize(r);
++            std::copy(x_full, x_full+r, &(best_lifts_so_far[i].x[0]));
++        }
++        set_lift_bounds();
++        return;
++    }
++
+     std::lock_guard<std::mutex> lock_best_lifts(global_best_lift_so_far_mutex);
+ 
+     // Make sure the condition still holds after grabbing the mutex
+diff --git a/kernel/fht_lsh.cpp b/kernel/fht_lsh.cpp
+index 1a2a3af..14f1cc3 100644
+--- a/kernel/fht_lsh.cpp
++++ b/kernel/fht_lsh.cpp
+@@ -338,7 +338,8 @@ template<> void ProductLSH::hash_templated<2>(const float * const vv, int32_t *
+ {
+     int32_t h0[multi_hash_block], h1[multi_hash_block];
+     float c0[multi_hash_block], c1[multi_hash_block];
+-    float c[multi_hash] = {0};
++    float c[multi_hash];
++    memset(c, 0, sizeof(c));
+ 
+     // Now hash against the two subcode blocks.
+     lshs[0].hash(&(vv[0]), c0, h0);
+diff --git a/kernel/hash_table.inl b/kernel/hash_table.inl
+index e08c170..7568103 100644
+--- a/kernel/hash_table.inl
++++ b/kernel/hash_table.inl
+@@ -29,6 +29,7 @@
+ // NOT THREAD-SAFE (including the randomness calls).
+ inline void UidHashTable::reset_hash_function(Siever& siever)
+ {
++    single_thread = (siever.params.threads == 1);
+     n = siever.n;
+     uid_coeffs.resize(n);
+     for (unsigned i = 0; i < n; i++)
+@@ -62,7 +63,8 @@ inline bool UidHashTable::insert_uid(UidType uid)
+ {
+     ATOMIC_CPUCOUNT(251);
+     normalize_uid(uid);
+-    std::lock_guard<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT]);
++    std::unique_lock<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT], std::defer_lock_t());
++    if (!single_thread) lockguard.lock();
+     bool success = db_uid[uid % DB_UID_SPLIT].insert(uid).second;
+     if (success==false)
+     {
+@@ -89,7 +91,8 @@ inline bool UidHashTable::check_uid(UidType uid)
+ {
+     ATOMIC_CPUCOUNT(252);
+     normalize_uid(uid);
+-    std::lock_guard<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT]);
++    std::unique_lock<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT], std::defer_lock_t());
++    if (!single_thread) lockguard.lock();
+     if (db_uid[uid % DB_UID_SPLIT].count(uid) != 0)
+     {
+         return true;
+@@ -103,7 +106,8 @@ inline bool UidHashTable::erase_uid(UidType uid)
+ {
+     ATOMIC_CPUCOUNT(253);
+     normalize_uid(uid);
+-    std::lock_guard<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT]);
++    std::unique_lock<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT], std::defer_lock_t());
++    if (!single_thread) lockguard.lock();
+     if (uid == 0)
+         return false;
+     return (db_uid[uid % DB_UID_SPLIT].erase(uid) != 0);
+@@ -123,23 +127,26 @@ inline bool UidHashTable::replace_uid(UidType removed_uid, UidType new_uid)
+     // Note: We need to aquire both mutexes simultaneously.
+     std::unique_lock<std::mutex> lock_new(db_mut[new_uid % DB_UID_SPLIT], std::defer_lock);
+     std::unique_lock<std::mutex> lock_old(db_mut[removed_uid % DB_UID_SPLIT], std::defer_lock);
+-    if( (new_uid % DB_UID_SPLIT) == (removed_uid % DB_UID_SPLIT))
+-    {
+-        lock_new.lock();
+-    }
+-    else
++    if (!single_thread)
+     {
++      if( (new_uid % DB_UID_SPLIT) == (removed_uid % DB_UID_SPLIT))
++      {
++          lock_new.lock();
++      }
++      else
++      {
+ // Uses deadlock avoidance algorithm to simultaneously acquire both mutexes.
+ //        std::lock(lock_new, lock_old);
+ // We simplify by just always locking the smaller index first. -> This avoids deadlocks if done consistently.
+-        if( (new_uid % DB_UID_SPLIT) < (removed_uid % DB_UID_SPLIT))
+-        {
+-            lock_new.lock(); lock_old.lock();
+-        }
+-        else
+-        {
+-            lock_old.lock(); lock_new.lock();
+-        }
++          if( (new_uid % DB_UID_SPLIT) < (removed_uid % DB_UID_SPLIT))
++          {
++              lock_new.lock(); lock_old.lock();
++          }
++          else
++          {
++              lock_old.lock(); lock_new.lock();
++          }
++      }
+     }
+     if (db_uid[new_uid % DB_UID_SPLIT].count(new_uid) != 0) // new uid is already present
+     {
+diff --git a/kernel/params.cpp b/kernel/params.cpp
+index f23cd0e..78bd973 100644
+--- a/kernel/params.cpp
++++ b/kernel/params.cpp
+@@ -23,6 +23,7 @@
+ bool Siever::set_params(const SieverParams &params)
+ {
+   this->params = params;
++  rng.set_single_thread(params.threads == 1);
+   reserve(params.reserved_db_size);
+   set_threads(params.threads);
+ 
+diff --git a/kernel/random.hpp b/kernel/random.hpp
+index 67cb70d..1965418 100644
+--- a/kernel/random.hpp
++++ b/kernel/random.hpp
+@@ -56,22 +56,29 @@ namespace rng {
+ 
+ 		result_type operator()()
+ 		{
++			if (_single_thread)
++				return _rng();
+ 			std::lock_guard<std::mutex> lockguard(_mut);
+ 			return _rng();
+ 		}
+ 
+ 		result_type rng()
+ 		{
++			if (_single_thread)
++				return _rng();
+ 			std::lock_guard<std::mutex> lockguard(_mut);
+ 			return _rng();
+ 		}
+ 
++		void set_single_thread(bool v) { _single_thread = v; }
++
+ 		result_type rng_nolock()
+ 		{
+ 			return _rng();
+ 		}
+ 
+ 	private:
++		bool _single_thread = false;
+ 		std::mutex _mut;
+ 		base_rng_t _rng;
+ 	};
+diff --git a/kernel/siever.h b/kernel/siever.h
+index 6dff203..cb34e76 100644
+--- a/kernel/siever.h
++++ b/kernel/siever.h
+@@ -196,7 +196,11 @@ public:
+   // If removed_uid == new_uid, returns false [This should only happen with false positive collisions and that way is simpler to implement]
+   inline bool replace_uid(UidType removed_uid, UidType new_uid);
+ 
++  // Single-thread fast path: skip locking when only one thread touches the table.
++  inline void set_single_thread(bool v) { single_thread = v; }
++
+ private:
++    bool single_thread = false;
+     // Note : Implementation is subject to possible changes
+ 
+     // we split the uid hash table into DB_UID_SPLIT many sub-tables, each with their own mutex.
+diff --git a/kernel/simd.h b/kernel/simd.h
+index 82948d1..0f0a438 100644
+--- a/kernel/simd.h
++++ b/kernel/simd.h
+@@ -4,7 +4,9 @@
+ #include "g6k_config.h"
+ 
+ #include <cstdint>
++#ifdef HAVE_AVX2
+ #include <immintrin.h>
++#endif
+ #include <iostream>
+ 
+ /**
+@@ -56,6 +58,41 @@ AVX2 isn't a flag that is set) we use an ifdef guard to block off calls to AVX2
+ intrinsics if HAVE_AVX2 is not defined.
+ **/
+ 
++
++// Clang-compatible fallbacks for GCC's __builtin_shuffle on GNU vector types.
++#ifdef __clang__
++namespace g6k_shuffle_impl {
++template <typename V> inline V shuffle1(V a, V mask) {
++  constexpr int N = (int)(sizeof(V) / sizeof(a[0]));
++  V out;
++  for (int i = 0; i < N; i++) {
++    int m = (int)mask[i];
++    m %= N;
++    if (m < 0) m += N;
++    out[i] = a[m];
++  }
++  return out;
++}
++template <typename V> inline V shuffle2(V a, V b, V mask) {
++  constexpr int N = (int)(sizeof(V) / sizeof(a[0]));
++  V out;
++  for (int i = 0; i < N; i++) {
++    int m = (int)mask[i];
++    int sel = m / N;
++    int idx = m % N;
++    if (idx < 0) idx += N;
++    out[i] = (sel & 1) ? b[idx] : a[idx];
++  }
++  return out;
++}
++} // namespace g6k_shuffle_impl
++#define G6K_SHUFFLE1(a, m) g6k_shuffle_impl::shuffle1((a), (m))
++#define G6K_SHUFFLE2(a, b, m) g6k_shuffle_impl::shuffle2((a), (b), (m))
++#else
++#define G6K_SHUFFLE1(a, m) __builtin_shuffle((a), (m))
++#define G6K_SHUFFLE2(a, b, m) __builtin_shuffle((a), (b), (m))
++#endif
++
+ namespace Simd {
+ // Naming convention for vectors here is: Vec_(number_of_elements)_(first letter
+ // of type). So, for example, a vector with 8 shorts in it is written as Vec8s.
+diff --git a/kernel/simd.inl b/kernel/simd.inl
+index fe5898c..7b4dfb3 100644
+--- a/kernel/simd.inl
++++ b/kernel/simd.inl
+@@ -74,8 +74,8 @@ inline Simd::VecType Simd::m256_hadd_epi16(const Simd::VecType a,
+   static constexpr Vec16s shift_right_1_epi16 = {1, 2,  3,  4,  5,  6,  7,  8,
+                                                  9, 10, 11, 12, 13, 14, 15, 0};
+ 
+-  const auto a1 = __builtin_shuffle(a, shift_right_1_epi16);
+-  const auto b1 = __builtin_shuffle(b, shift_right_1_epi16);
++  const auto a1 = G6K_SHUFFLE1(a, shift_right_1_epi16);
++  const auto b1 = G6K_SHUFFLE1(b, shift_right_1_epi16);
+ 
+   // a2 = (a[0] + a[1], a[1] + a[2]  , a[2] + a[3], a[3] + a[4],
+   //       a[4] + a[5], a[5] + a[6]  , a[6] + a[7], a[7] + a[8],
+@@ -89,7 +89,7 @@ inline Simd::VecType Simd::m256_hadd_epi16(const Simd::VecType a,
+   // The mask works by shuffling mod the length of the vector.
+   // This means that (for example) a value of `18` refers to b2[2], whereas `2`
+   // refers to a2[2].
+-  return __builtin_shuffle(a2, b2, hadd_shift_mask_epi16);
++  return G6K_SHUFFLE2(a2, b2, hadd_shift_mask_epi16);
+ #endif
+ }
+ 
+@@ -167,7 +167,7 @@ inline Simd::VecType Simd::m256_permute4x64_epi64(const VecType a) {
+   constexpr Vec4q temp_mask{mask & 3, (mask & 12) >> 2, (mask & 48) >> 4,
+                             (mask & 192) >> 6};
+   return reinterpret_cast<Vec16s>(
+-      __builtin_shuffle(reinterpret_cast<Vec4q>(a), temp_mask));
++      G6K_SHUFFLE1((Vec4q)a, temp_mask));
+ #endif
+ }
+ 
+@@ -184,7 +184,7 @@ Simd::m256_permute4x64_epi64_for_hadamard(const VecType a) {
+   // got no idea beyond that.
+   constexpr Vec4q mask{arr[3], arr[2], arr[1], arr[0]};
+   return reinterpret_cast<Vec16s>(
+-      __builtin_shuffle(reinterpret_cast<Vec4q>(a), mask));
++      G6K_SHUFFLE1((Vec4q)a, mask));
+ #endif
+ }
+ 
+@@ -200,10 +200,11 @@ inline int Simd::m256_testz_si256(const VecType a, const VecType b) {
+ 
+   Vec8s p1, p2;
+   memcpy(&p1, &res, sizeof(p1));
+-  memcpy(&p2, &res[8], sizeof(p2));
++  memcpy(&p2, ((const char *)&res) + sizeof(Vec8s), sizeof(p2));
+ 
+-  __int128_t lhs = reinterpret_cast<__int128_t>(p1);
+-  __int128_t rhs = reinterpret_cast<__int128_t>(p2);
++  __int128_t lhs, rhs;
++  memcpy(&lhs, &p1, sizeof(lhs));
++  memcpy(&rhs, &p2, sizeof(rhs));
+ 
+   return (lhs == 0) & (rhs == 0);
+ #endif
+@@ -313,8 +314,8 @@ inline Simd::VecType Simd::m256_broadcastsi128_si256(const SmallVecType in) {
+   // code. A better solution (although still slower than the ideal case) is to
+   // use memcpy, since GCC seems to do better there: I have no idea why.
+   Vec16s out;
+-  memcpy(&out[0], &in[0], sizeof(Vec8s));
+-  memcpy(&out[8], &in[0], sizeof(Vec8s));
++  memcpy((char *)&out, (const char *)&in, sizeof(Vec8s));
++  memcpy((char *)&out + sizeof(Vec8s), (const char *)&in, sizeof(Vec8s));
+   return out;
+ #endif
+ }
+@@ -332,7 +333,7 @@ inline Simd::SmallVecType Simd::m128_shuffle_epi8(const SmallVecType in,
+   // So now we've gotten that match, we'll want to make the shuffle. Sounds
+   // easy, right?
+   const auto intermediate =
+-      __builtin_shuffle(reinterpret_cast<Vec16c>(in), shuffle_mask);
++      G6K_SHUFFLE1((Vec16c)in, shuffle_mask);
+ 
+   // Aha! Gotcha.
+   // It turns out the mm_shuffle_epi8 intrinsic is a bit weird.
+@@ -363,9 +364,9 @@ inline Simd::VecType Simd::m256_shuffle_epi8(const VecType in,
+   // NOTE: the compiler is likely to turn these into moves, since these
+   // variables are most likely in registers.
+   memcpy(&first, &in, sizeof(Vec8s));
+-  memcpy(&last, &in[8], sizeof(Vec8s));
++  memcpy(&last, ((const char *)&in) + sizeof(Vec8s), sizeof(Vec8s));
+   memcpy(&first_mask, &mask, sizeof(Vec8s));
+-  memcpy(&last_mask, &mask[8], sizeof(Vec8s));
++  memcpy(&last_mask, ((const char *)&mask) + sizeof(Vec8s), sizeof(Vec8s));
+ 
+   // Delegate to the 128-bit version.
+   auto res_1 = Simd::m128_shuffle_epi8(
+@@ -375,7 +376,7 @@ inline Simd::VecType Simd::m256_shuffle_epi8(const VecType in,
+ 
+   // Same caveat as above.
+   memcpy(&result, &res_1, sizeof(Vec8s));
+-  memcpy(&result[8], &res_2, sizeof(Vec8s));
++  memcpy(((char *)&result) + sizeof(Vec8s), &res_2, sizeof(Vec8s));
+   return result;
+ #endif
+ }
+diff --git a/setup.py b/setup.py
+index df574d0..249dcc9 100755
+--- a/setup.py
++++ b/setup.py
+@@ -88,7 +88,7 @@ kwds = {
+     "language": "c++",
+     "extra_compile_args": extra_compile_args,
+     # TODO: we should just install the shared lib and link against that
+-    "extra_link_args": [
++    "extra_link_args": os.environ.get("G6K_LDFLAGS", "").split() + [
+         ("kernel/.libs/%s" % fn).replace(".cpp", ".o")
+         for fn in read_from("kernel/Makefile.am", "libg6k_la_SOURCES", "=")
+     ],
