@@ -196,7 +196,11 @@ public:
   // If removed_uid == new_uid, returns false [This should only happen with false positive collisions and that way is simpler to implement]
   inline bool replace_uid(UidType removed_uid, UidType new_uid);
 
+  // Single-thread fast path: skip locking when only one thread touches the table.
+  inline void set_single_thread(bool v) { single_thread = v; }
+
 private:
+    bool single_thread = false;
     // Note : Implementation is subject to possible changes
 
     // we split the uid hash table into DB_UID_SPLIT many sub-tables, each with their own mutex.

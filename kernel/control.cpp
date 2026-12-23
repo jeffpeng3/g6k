@@ -448,6 +448,18 @@ void Siever::lift_and_replace_best_lift(ZT * const x_full, unsigned int const i)
     }
     if (len_precise >= lift_bounds[i]) return; // for loop over i
 
+    if (params.threads == 1)
+    {
+        if (len_precise < lift_bounds[i])
+        {
+            best_lifts_so_far[i].len = len_precise;
+            best_lifts_so_far[i].x.resize(r);
+            std::copy(x_full, x_full+r, &(best_lifts_so_far[i].x[0]));
+        }
+        set_lift_bounds();
+        return;
+    }
+
     std::lock_guard<std::mutex> lock_best_lifts(global_best_lift_so_far_mutex);
 
     // Make sure the condition still holds after grabbing the mutex

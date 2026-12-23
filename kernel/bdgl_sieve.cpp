@@ -20,7 +20,9 @@
 
 #include "siever.h"
 #include "fht_lsh.h"
+#ifdef HAVE_AVX2
 #include <immintrin.h>
+#endif
 #include <stdio.h>
 #include <assert.h>
 #include <cstring>

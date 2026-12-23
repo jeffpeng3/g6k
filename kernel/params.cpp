@@ -23,6 +23,7 @@
 bool Siever::set_params(const SieverParams &params)
 {
   this->params = params;
+  rng.set_single_thread(params.threads == 1);
   reserve(params.reserved_db_size);
   set_threads(params.threads);
 

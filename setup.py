@@ -88,7 +88,7 @@ kwds = {
     "language": "c++",
     "extra_compile_args": extra_compile_args,
     # TODO: we should just install the shared lib and link against that
-    "extra_link_args": [
+    "extra_link_args": os.environ.get("G6K_LDFLAGS", "").split() + [
         ("kernel/.libs/%s" % fn).replace(".cpp", ".o")
         for fn in read_from("kernel/Makefile.am", "libg6k_la_SOURCES", "=")
     ],

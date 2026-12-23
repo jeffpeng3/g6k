@@ -29,6 +29,7 @@
 // NOT THREAD-SAFE (including the randomness calls).
 inline void UidHashTable::reset_hash_function(Siever& siever)
 {
+    single_thread = (siever.params.threads == 1);
     n = siever.n;
     uid_coeffs.resize(n);
     for (unsigned i = 0; i < n; i++)
@@ -62,7 +63,8 @@ inline bool UidHashTable::insert_uid(UidType uid)
 {
     ATOMIC_CPUCOUNT(251);
     normalize_uid(uid);
-    std::lock_guard<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT]);
+    std::unique_lock<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT], std::defer_lock_t());
+    if (!single_thread) lockguard.lock();
     bool success = db_uid[uid % DB_UID_SPLIT].insert(uid).second;
     if (success==false)
     {
@@ -89,7 +91,8 @@ inline bool UidHashTable::check_uid(UidType uid)
 {
     ATOMIC_CPUCOUNT(252);
     normalize_uid(uid);
-    std::lock_guard<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT]);
+    std::unique_lock<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT], std::defer_lock_t());
+    if (!single_thread) lockguard.lock();
     if (db_uid[uid % DB_UID_SPLIT].count(uid) != 0)
     {
         return true;
@@ -103,7 +106,8 @@ inline bool UidHashTable::erase_uid(UidType uid)
 {
     ATOMIC_CPUCOUNT(253);
     normalize_uid(uid);
-    std::lock_guard<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT]);
+    std::unique_lock<std::mutex> lockguard(db_mut[uid % DB_UID_SPLIT], std::defer_lock_t());
+    if (!single_thread) lockguard.lock();
     if (uid == 0)
         return false;
     return (db_uid[uid % DB_UID_SPLIT].erase(uid) != 0);
@@ -123,23 +127,26 @@ inline bool UidHashTable::replace_uid(UidType removed_uid, UidType new_uid)
     // Note: We need to aquire both mutexes simultaneously.
     std::unique_lock<std::mutex> lock_new(db_mut[new_uid % DB_UID_SPLIT], std::defer_lock);
     std::unique_lock<std::mutex> lock_old(db_mut[removed_uid % DB_UID_SPLIT], std::defer_lock);
-    if( (new_uid % DB_UID_SPLIT) == (removed_uid % DB_UID_SPLIT))
+    if (!single_thread)
     {
-        lock_new.lock();
-    }
-    else
-    {
+      if( (new_uid % DB_UID_SPLIT) == (removed_uid % DB_UID_SPLIT))
+      {
+          lock_new.lock();
+      }
+      else
+      {
 // Uses deadlock avoidance algorithm to simultaneously acquire both mutexes.
 //        std::lock(lock_new, lock_old);
 // We simplify by just always locking the smaller index first. -> This avoids deadlocks if done consistently.
-        if( (new_uid % DB_UID_SPLIT) < (removed_uid % DB_UID_SPLIT))
-        {
-            lock_new.lock(); lock_old.lock();
-        }
-        else
-        {
-            lock_old.lock(); lock_new.lock();
-        }
+          if( (new_uid % DB_UID_SPLIT) < (removed_uid % DB_UID_SPLIT))
+          {
+              lock_new.lock(); lock_old.lock();
+          }
+          else
+          {
+              lock_old.lock(); lock_new.lock();
+          }
+      }
     }
     if (db_uid[new_uid % DB_UID_SPLIT].count(new_uid) != 0) // new uid is already present
     {

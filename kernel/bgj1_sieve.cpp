@@ -446,7 +446,7 @@ bool Siever::bgj1_execute_delayed_replace(std::vector<Entry>& transaction_db, bo
         while (UNLIKELY((rpos = GBL_replace_pos.load()) < resortthres))
         {
             if (!force) return (ts==0); // Note: ts might have become 0 due to pruning. In this case, we return true
-            lockguard.lock(); lockguard.unlock();
+            if (params.threads > 1) { lockguard.lock(); lockguard.unlock(); }
         }
         // decrease GBL_replace_pos with #ts if it matches the expected value rpos, otherwise retry
         if (LIKELY(GBL_replace_pos.compare_exchange_weak(rpos, rpos-ts)))
@@ -456,7 +456,7 @@ bool Siever::bgj1_execute_delayed_replace(std::vector<Entry>& transaction_db, bo
     // if we need to resort after inserting then already grab the lock so other threads can block
     if (UNLIKELY( rpos-ts < resortthres ))
     {
-        lockguard.lock();
+        if (params.threads > 1) lockguard.lock();
         // set GBL_remaining_trial to MAXINT, but if it was negative then keep it negative
         if (UNLIKELY(GBL_remaining_trial.exchange( std::numeric_limits<decltype(GBL_remaining_trial.load())>::max()) < 0))
             GBL_remaining_trial = -1;

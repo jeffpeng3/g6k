@@ -4,7 +4,9 @@
 #include "g6k_config.h"
 
 #include <cstdint>
+#ifdef HAVE_AVX2
 #include <immintrin.h>
+#endif
 #include <iostream>
 
 /**
@@ -55,6 +57,41 @@ complaining about definitions (e.g needing to instantiate AVX2 intrinsics when
 AVX2 isn't a flag that is set) we use an ifdef guard to block off calls to AVX2
 intrinsics if HAVE_AVX2 is not defined.
 **/
+
+
+// Clang-compatible fallbacks for GCC's __builtin_shuffle on GNU vector types.
+#ifdef __clang__
+namespace g6k_shuffle_impl {
+template <typename V> inline V shuffle1(V a, V mask) {
+  constexpr int N = (int)(sizeof(V) / sizeof(a[0]));
+  V out;
+  for (int i = 0; i < N; i++) {
+    int m = (int)mask[i];
+    m %= N;
+    if (m < 0) m += N;
+    out[i] = a[m];
+  }
+  return out;
+}
+template <typename V> inline V shuffle2(V a, V b, V mask) {
+  constexpr int N = (int)(sizeof(V) / sizeof(a[0]));
+  V out;
+  for (int i = 0; i < N; i++) {
+    int m = (int)mask[i];
+    int sel = m / N;
+    int idx = m % N;
+    if (idx < 0) idx += N;
+    out[i] = (sel & 1) ? b[idx] : a[idx];
+  }
+  return out;
+}
+} // namespace g6k_shuffle_impl
+#define G6K_SHUFFLE1(a, m) g6k_shuffle_impl::shuffle1((a), (m))
+#define G6K_SHUFFLE2(a, b, m) g6k_shuffle_impl::shuffle2((a), (b), (m))
+#else
+#define G6K_SHUFFLE1(a, m) __builtin_shuffle((a), (m))
+#define G6K_SHUFFLE2(a, b, m) __builtin_shuffle((a), (b), (m))
+#endif
 
 namespace Simd {
 // Naming convention for vectors here is: Vec_(number_of_elements)_(first letter

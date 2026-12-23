@@ -56,15 +56,21 @@ namespace rng {
 
 		result_type operator()()
 		{
+			if (_single_thread)
+				return _rng();
 			std::lock_guard<std::mutex> lockguard(_mut);
 			return _rng();
 		}
 
 		result_type rng()
 		{
+			if (_single_thread)
+				return _rng();
 			std::lock_guard<std::mutex> lockguard(_mut);
 			return _rng();
 		}
+
+		void set_single_thread(bool v) { _single_thread = v; }
 
 		result_type rng_nolock()
 		{
@@ -72,6 +78,7 @@ namespace rng {
 		}
 
 	private:
+		bool _single_thread = false;
 		std::mutex _mut;
 		base_rng_t _rng;
 	};
